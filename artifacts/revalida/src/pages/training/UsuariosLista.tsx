@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Star, Mail, Search, ChevronLeft, Users, Wifi, WifiOff } from "lucide-react";
+import { Star, Mail, Search, ChevronLeft, Users, Wifi, WifiOff, UserCheck } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { useLocation } from "wouter";
 import { Card } from "@/components/ui/card";
@@ -97,7 +97,7 @@ function dotColor(u: { online: boolean; userStatus?: string; isReal?: boolean })
 // ── Componente ─────────────────────────────────────────────────────────────
 
 export default function UsuariosLista() {
-  const { users, toggleFavorito, sendInvite, status } = useTraining();
+  const { users, toggleFavorito, sendInvite, status, startSolo } = useTraining();
   const { isConnected, onlineUsers } = useRealtime();
   const [search, setSearch] = useState("");
   const [, setLocation] = useLocation();
@@ -202,6 +202,31 @@ export default function UsuariosLista() {
         transition={{ duration: 0.4, delay: 0.05 }}
       >
         <InstaCheckButton />
+      </motion.div>
+
+      {/* SOLO MODE CTA */}
+      <motion.div
+        initial={{ opacity: 0, y: 10 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.4, delay: 0.08 }}
+      >
+        <button
+          onClick={() => { startSolo(); setLocation("/treino/solo"); }}
+          className="w-full flex items-center gap-4 p-4 rounded-2xl border border-border/60 bg-card/60 hover:bg-muted/50 transition-colors group text-left"
+        >
+          <div className="w-10 h-10 rounded-xl bg-blue-500/10 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0 group-hover:bg-blue-500/20 transition-colors">
+            <UserCheck className="w-5 h-5" />
+          </div>
+          <div className="flex-1 min-w-0">
+            <div className="font-semibold text-sm">Treinar solo</div>
+            <div className="text-xs text-muted-foreground">
+              Pratique sem parceiro · timer real · auto-avaliação PEP
+            </div>
+          </div>
+          <div className="text-muted-foreground/40 group-hover:text-muted-foreground transition-colors text-xs font-medium shrink-0">
+            →
+          </div>
+        </button>
       </motion.div>
 
       <div className="relative">

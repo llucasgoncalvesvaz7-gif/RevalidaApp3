@@ -61,6 +61,7 @@ export default function Estacao() {
     getActiveChecklist,
     connectionState,
     disconnectCountdown,
+    isSolo,
   } = useTraining();
   const { user } = useAuth();
   const userId = user?.id ?? null;
@@ -118,7 +119,8 @@ export default function Estacao() {
   const isMedico = role === "medico";
   const isPaciente = role === "paciente";
   const ended = status === "ended";
-  const pepLockedForMedico = isMedico && !ended;
+  // In solo mode PEP is always unlocked — the user self-evaluates in real time
+  const pepLockedForMedico = isMedico && !ended && !isSolo;
 
   const handleEncerrar = () => {
     encerrarEstacao();
@@ -170,7 +172,9 @@ export default function Estacao() {
           </button>
           <div className="hidden sm:flex flex-col min-w-0 flex-1">
             <span className="text-[10px] uppercase tracking-wider font-semibold text-muted-foreground">
-              {isMedico ? "Você é o médico" : "Você é o paciente"} · com {partnerName}
+              {isSolo
+                ? `Modo solo · ${isMedico ? "médico" : "paciente"}`
+                : `${isMedico ? "Você é o médico" : "Você é o paciente"} · com ${partnerName}`}
             </span>
             <span className="text-sm font-bold truncate">{checklist.title}</span>
           </div>
@@ -191,16 +195,18 @@ export default function Estacao() {
       </header>
 
       <div className="max-w-5xl mx-auto px-3 sm:px-4 py-4 sm:py-6 pb-40">
-        {/* CONNECTION BANNER */}
-        <ConnectionBanner
-          state={connectionState}
-          partnerName={partnerName}
-          disconnectCountdown={disconnectCountdown}
-          onAbandon={() => {
-            encerrarEstacao();
-            toast.info("Sessão encerrada por abandono do parceiro");
-          }}
-        />
+        {/* CONNECTION BANNER — hidden in solo mode */}
+        {!isSolo && (
+          <ConnectionBanner
+            state={connectionState}
+            partnerName={partnerName}
+            disconnectCountdown={disconnectCountdown}
+            onAbandon={() => {
+              encerrarEstacao();
+              toast.info("Sessão encerrada por abandono do parceiro");
+            }}
+          />
+        )}
         {/* ENDED BANNER */}
         <AnimatePresence>
           {ended && (

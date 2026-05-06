@@ -40,6 +40,7 @@ import UsuariosLista from "@/pages/training/UsuariosLista";
 import SelecaoPapel from "@/pages/training/SelecaoPapel";
 import PacienteConfig from "@/pages/training/PacienteConfig";
 import MedicoEspera from "@/pages/training/MedicoEspera";
+import SoloConfig from "@/pages/training/SoloConfig";
 import Estacao from "@/pages/training/Estacao";
 
 const queryClient = new QueryClient();
@@ -191,6 +192,12 @@ function Router() {
       <Route path="/treino/config">
         <ProtectedRoute>
           <PacienteConfig />
+        </ProtectedRoute>
+      </Route>
+
+      <Route path="/treino/solo">
+        <ProtectedRoute>
+          <SoloConfig />
         </ProtectedRoute>
       </Route>
 

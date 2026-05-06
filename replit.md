@@ -45,6 +45,7 @@ DB schema source of truth: `artifacts/revalida/supabase/` (files 01–07)
 
 - Multiplayer OSCE training with role selection (médico / paciente), checklist stations, real-time PEP scoring, impresso liberation, and session history with XP/ranking
 - InstaCheck matchmaking, direct invite system, solo repeat mode
+- **Solo mode** (`/treino/solo`): practice alone with real timer + self-PEP evaluation — `partnerId = "__solo__"`, `isRealPartnerId` returns false, no DB writes, PEP tab unlocked immediately
 - Resilience layer: persistent sessions, recovery after browser refresh, heartbeat (15s), partner disconnect detection with 2-min grace period, frozen timer, ConnectionBanner UX
 
 ## User preferences
@@ -59,6 +60,7 @@ DB schema source of truth: `artifacts/revalida/supabase/` (files 01–07)
 - Never import between artifacts — shared logic lives in `lib/`
 - `heartbeatSession()` is fire-and-forget (void) — never await it
 - Mock sessions (non-real partner IDs) bypass all DB persistence
+- Solo mode uses `partnerId = "__solo__"` — `isRealPartnerId` returns false, no Realtime, no DB, no simulated PEP marks (user self-evaluates)
 
 ## Pointers
 

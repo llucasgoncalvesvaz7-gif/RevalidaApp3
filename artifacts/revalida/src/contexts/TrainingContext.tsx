@@ -109,6 +109,11 @@ type TrainingState = {
   recoveryRoute: string | null;
   clearRecoveryRoute: () => void;
 
+  /** Modo solo (sem parceiro) */
+  isSolo: boolean;
+  startSolo: () => void;
+  startSoloStation: (cfg: StationConfig, role: Role) => void;
+
   toggleFavorito: (userId: string) => void;
   sendInvite: (userId: string) => void;
   cancelOutgoingInvite: () => void;
@@ -160,9 +165,9 @@ function pickRandomOnlineUser(exclude?: string | null): TrainingUser | null {
   return candidates[Math.floor(Math.random() * candidates.length)];
 }
 
-/** true quando o parceiro é um usuário Supabase real (IDs mock começam com "u-"). */
+/** true quando o parceiro é um usuário Supabase real (IDs mock começam com "u-"; solo usa "__solo__"). */
 function isRealPartnerId(id: string | null): boolean {
-  return id !== null && !id.startsWith("u-");
+  return id !== null && !id.startsWith("u-") && id !== "__solo__";
 }
 
 /** Mapeia fase da sessão no DB para a rota correspondente. */
@@ -356,7 +361,8 @@ export function TrainingProvider({ children }: { children: React.ReactNode }) {
         });
       }, 1000);
 
-      if (r === "medico") {
+      // Simulated PEP marks only for mock multiplayer (not solo — user self-evaluates)
+      if (r === "medico" && partnerIdRef.current !== "__solo__") {
         const cl = checklistCacheRef.current.find((c) => c.id === cfg.checklistId);
         if (cl && cl.pepBlocks.length > 0) {
           const pending = [...cl.pepBlocks];
@@ -812,6 +818,8 @@ export function TrainingProvider({ children }: { children: React.ReactNode }) {
     return "connected";
   }, [isRestoringSession, realtimeState.isConnected, partnerDisconnected, status]);
 
+  const isSolo = partnerId === "__solo__";
+
   // ── Actions ────────────────────────────────────────────────────────────────
 
   const toggleFavorito = (uid: string) => {
@@ -1090,6 +1098,40 @@ export function TrainingProvider({ children }: { children: React.ReactNode }) {
     return true;
   };
 
+  // ── Solo mode actions ─────────────────────────────────────────────────────
+
+  const startSolo = () => {
+    if (tickRef.current) { window.clearInterval(tickRef.current); tickRef.current = null; }
+    clearSimulatedPacienteTimer();
+    clearSimulatedMedicoMarks();
+    clearMockInviteTimer();
+    manager.resetMultiplayerState();
+    setMockOutgoingInviteName(null);
+    setPartnerId("__solo__");
+    setPartnerName("Modo Solo");
+    setRole(null);
+    setConfig(null);
+    setStartedAt(null);
+    setEndedAt(null);
+    setRemainingSec(0);
+    setImpressosLiberados([]);
+    setPepRespostas({});
+    setActiveSessionId(null);
+    setIsHost(false);
+    setPartnerDisconnected(false);
+    setDisconnectCountdown(0);
+    setStatus("config");
+  };
+
+  const startSoloStation = (cfg: StationConfig, soloRole: Role) => {
+    if (partnerIdRef.current !== "__solo__") return;
+    setConfig(cfg);
+    configRef.current = cfg;
+    setRole(soloRole);
+    roleRef.current = soloRole;
+    startTimerAt(Date.now());
+  };
+
   const exitTraining = () => {
     // Abandon DB session if it was active and not yet ended
     const sid = activeSessionIdRef.current;
@@ -1179,6 +1221,9 @@ export function TrainingProvider({ children }: { children: React.ReactNode }) {
       connectionState,
       recoveryRoute,
       clearRecoveryRoute,
+      isSolo,
+      startSolo,
+      startSoloStation,
       toggleFavorito,
       sendInvite,
       cancelOutgoingInvite,
@@ -1225,6 +1270,7 @@ export function TrainingProvider({ children }: { children: React.ReactNode }) {
       connectionState,
       recoveryRoute,
       clearRecoveryRoute,
+      isSolo,
     ],
   );
 
