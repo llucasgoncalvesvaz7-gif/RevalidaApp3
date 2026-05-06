@@ -1,11 +1,12 @@
-import { Switch, Route, Router as WouterRouter, Redirect } from "wouter";
+import { Switch, Route, Router as WouterRouter, Redirect, useLocation } from "wouter";
+import { useEffect } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { AuthProvider, useAuth } from "@/contexts/AuthContext";
 import { ThemeProvider } from "@/contexts/ThemeContext";
 import { RealtimeProvider } from "@/contexts/RealtimeContext";
-import { TrainingProvider } from "@/contexts/TrainingContext";
+import { TrainingProvider, useTraining } from "@/contexts/TrainingContext";
 import { ProtectedRoute } from "@/components/ProtectedRoute";
 import { AppShell } from "@/components/AppShell";
 import { InviteModal } from "@/components/training/InviteModal";
@@ -42,6 +43,24 @@ import MedicoEspera from "@/pages/training/MedicoEspera";
 import Estacao from "@/pages/training/Estacao";
 
 const queryClient = new QueryClient();
+
+/**
+ * Listens for a recoveryRoute set by TrainingContext after session restoration.
+ * Navigates once then clears the route so it doesn't trigger again.
+ */
+function SessionRecoveryHandler() {
+  const { recoveryRoute, clearRecoveryRoute } = useTraining();
+  const [, setLocation] = useLocation();
+
+  useEffect(() => {
+    if (recoveryRoute) {
+      setLocation(recoveryRoute);
+      clearRecoveryRoute();
+    }
+  }, [recoveryRoute, clearRecoveryRoute, setLocation]);
+
+  return null;
+}
 
 function SplashLoader() {
   return (
@@ -300,6 +319,7 @@ function App() {
                 <Router />
                 <InviteModal />
                 <MatchmakingOverlay />
+                <SessionRecoveryHandler />
               </WouterRouter>
               <Toaster position="top-center" richColors />
             </TooltipProvider>

@@ -20,6 +20,7 @@ import { useLocation } from "wouter";
 import { useAuth } from "@/contexts/AuthContext";
 import { trackEvent } from "@/lib/analyticsService";
 import { useTraining, type PepResposta } from "@/contexts/TrainingContext";
+import { ConnectionBanner } from "@/components/training/ConnectionBanner";
 import { submitRating } from "@/lib/ratingService";
 import { StationTimer } from "@/components/training/StationTimer";
 import { PepBlockInteractive } from "@/components/training/PepBlockInteractive";
@@ -58,6 +59,8 @@ export default function Estacao() {
     salvarEstacao,
     exitTraining,
     getActiveChecklist,
+    connectionState,
+    disconnectCountdown,
   } = useTraining();
   const { user } = useAuth();
   const userId = user?.id ?? null;
@@ -188,6 +191,16 @@ export default function Estacao() {
       </header>
 
       <div className="max-w-5xl mx-auto px-3 sm:px-4 py-4 sm:py-6 pb-40">
+        {/* CONNECTION BANNER */}
+        <ConnectionBanner
+          state={connectionState}
+          partnerName={partnerName}
+          disconnectCountdown={disconnectCountdown}
+          onAbandon={() => {
+            encerrarEstacao();
+            toast.info("Sessão encerrada por abandono do parceiro");
+          }}
+        />
         {/* ENDED BANNER */}
         <AnimatePresence>
           {ended && (

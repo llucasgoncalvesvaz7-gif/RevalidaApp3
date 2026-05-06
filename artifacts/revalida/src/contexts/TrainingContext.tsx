@@ -16,6 +16,17 @@ import { fetchSessions, saveSession } from "@/lib/sessionService";
 import { useAuth } from "@/contexts/AuthContext";
 import { useRealtime } from "@/contexts/RealtimeContext";
 import type { IncomingInvite, SessionSyncState } from "@/lib/realtimeStateManager";
+import {
+  createOrGetMultiplayerSession,
+  getActiveSessionForUser,
+  updateMultiplayerSession,
+  finishMultiplayerSession,
+  abandonMultiplayerSession,
+  cleanupOrphanSessions,
+} from "@/lib/multiplayerSessionService";
+import { fetchProfile } from "@/lib/profileService";
+import { trackEvent } from "@/lib/analyticsService";
+import { useSessionHeartbeat } from "@/hooks/useSessionHeartbeat";
 
 export type { IncomingInvite };
 
@@ -31,6 +42,12 @@ export type SessionStatus =
   | "waiting"
   | "running"
   | "ended";
+
+export type ConnectionState =
+  | "connected"
+  | "partner_disconnected"
+  | "self_reconnecting"
+  | "restoring_session";
 
 export type StationConfig = {
   tempoMin: 8 | 9 | 10;
@@ -82,6 +99,16 @@ type TrainingState = {
   isLoadingHistory: boolean;
   reloadHistory: () => Promise<void>;
 
+  /** Resiliência multiplayer */
+  activeSessionId: string | null;
+  isHost: boolean;
+  partnerDisconnected: boolean;
+  disconnectCountdown: number;
+  connectionState: ConnectionState;
+  /** Rota para qual o app deve navegar após recovery automático. */
+  recoveryRoute: string | null;
+  clearRecoveryRoute: () => void;
+
   toggleFavorito: (userId: string) => void;
   sendInvite: (userId: string) => void;
   cancelOutgoingInvite: () => void;
@@ -107,9 +134,12 @@ type TrainingState = {
 
 const TrainingCtx = createContext<TrainingState | null>(null);
 
-// ── Helpers ────────────────────────────────────────────────────────────────────
+// ── Constants ──────────────────────────────────────────────────────────────────
 
 const FAVORITES_KEY = "revalida.training.favorites";
+const DISCONNECT_GRACE_SECONDS = 120;
+
+// ── Helpers ────────────────────────────────────────────────────────────────────
 
 function loadFavorites(): Record<string, boolean> {
   try {
@@ -133,6 +163,21 @@ function pickRandomOnlineUser(exclude?: string | null): TrainingUser | null {
 /** true quando o parceiro é um usuário Supabase real (IDs mock começam com "u-"). */
 function isRealPartnerId(id: string | null): boolean {
   return id !== null && !id.startsWith("u-");
+}
+
+/** Mapeia fase da sessão no DB para a rota correspondente. */
+function phaseToRoute(
+  status: string,
+  myRole: "medico" | "paciente" | null,
+): string {
+  switch (status) {
+    case "waiting_roles": return "/treino/roles";
+    case "configuring_station": return myRole === "paciente" ? "/treino/config" : "/treino/espera";
+    case "waiting_start": return "/treino/espera";
+    case "running":
+    case "paused_disconnect": return "/treino/estacao";
+    default: return "/treino/roles";
+  }
 }
 
 // ── Provider ───────────────────────────────────────────────────────────────────
@@ -213,6 +258,14 @@ export function TrainingProvider({ children }: { children: React.ReactNode }) {
   const [history, setHistory] = useState<SavedSession[]>([]);
   const [isLoadingHistory, setIsLoadingHistory] = useState(false);
 
+  // ── Resilience state ──
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+  const [isHost, setIsHost] = useState(false);
+  const [partnerDisconnected, setPartnerDisconnected] = useState(false);
+  const [disconnectCountdown, setDisconnectCountdown] = useState(0);
+  const [isRestoringSession, setIsRestoringSession] = useState(false);
+  const [recoveryRoute, setRecoveryRoute] = useState<string | null>(null);
+
   // ── Refs (always current, safe in stale closures) ──
   const configRef = useRef<StationConfig | null>(null);
   configRef.current = config;
@@ -222,12 +275,26 @@ export function TrainingProvider({ children }: { children: React.ReactNode }) {
   partnerIdRef.current = partnerId;
   const statusRef = useRef<SessionStatus>("idle");
   statusRef.current = status;
+  const activeSessionIdRef = useRef<string | null>(null);
+  activeSessionIdRef.current = activeSessionId;
+  const isHostRef = useRef(false);
+  isHostRef.current = isHost;
+  const partnerDisconnectedRef = useRef(false);
+  partnerDisconnectedRef.current = partnerDisconnected;
+  const partnerNameRef = useRef<string | null>(null);
+  partnerNameRef.current = partnerName;
+  const remainingSecRef = useRef(0);
+  remainingSecRef.current = remainingSec;
+  const userIdRef = useRef<string | null>(null);
+  userIdRef.current = userId;
 
   // ── Timer refs ──
   const tickRef = useRef<number | null>(null);
   const simulatedPacienteTimerRef = useRef<number | null>(null);
   const simulatedMedicoMarksRef = useRef<number | null>(null);
   const mockInviteTimerRef = useRef<number | null>(null);
+  const disconnectTimerRef = useRef<number | null>(null);
+  const guestSessionPollRef = useRef<number | null>(null);
 
   const clearSimulatedPacienteTimer = () => {
     if (simulatedPacienteTimerRef.current) {
@@ -313,6 +380,133 @@ export function TrainingProvider({ children }: { children: React.ReactNode }) {
   const startTimerAtRef = useRef(startTimerAt);
   startTimerAtRef.current = startTimerAt;
 
+  // ── Session heartbeat (fires while a real multiplayer session is active) ────
+
+  useSessionHeartbeat(
+    isRealPartnerId(partnerId) ? activeSessionId : null,
+    isHost,
+  );
+
+  // ── Session recovery (once per auth, only when idle) ──────────────────────
+
+  useEffect(() => {
+    if (!userId || !isSupabaseConfigured) return;
+    if (statusRef.current !== "idle") return;
+
+    // Clean up zombie sessions from previous tabs/crashes
+    cleanupOrphanSessions(userId);
+
+    setIsRestoringSession(true);
+    getActiveSessionForUser(userId)
+      .then(async (session) => {
+        setIsRestoringSession(false);
+        if (!session) return;
+        // Safety: don't overwrite an active local session
+        if (statusRef.current !== "idle") return;
+
+        const amHost = session.host_user_id === userId;
+        const partnerId = amHost ? session.guest_user_id : session.host_user_id;
+        if (!partnerId) return;
+
+        // Resolve partner name
+        const partnerProfile = await fetchProfile(partnerId);
+        const resolvedName =
+          partnerProfile?.display_name || partnerProfile?.name || "Parceiro";
+
+        const myRole = (amHost ? session.host_role : session.guest_role) as Role | null;
+
+        // Restore state
+        setActiveSessionId(session.id);
+        setIsHost(amHost);
+        setPartnerId(partnerId);
+        setPartnerName(resolvedName);
+
+        if (session.checklist_id && session.duration_minutes) {
+          setConfig({
+            checklistId: session.checklist_id,
+            tempoMin: session.duration_minutes as 8 | 9 | 10,
+          });
+        }
+
+        if (myRole) setRole(myRole);
+
+        // Re-open Realtime session tracking
+        if (isRealPartnerId(partnerId)) {
+          manager.openSession(partnerId);
+        }
+
+        // Restore to correct route
+        const target = phaseToRoute(session.status, myRole);
+
+        switch (session.status) {
+          case "waiting_roles":
+            setStatus("role-select");
+            break;
+          case "configuring_station":
+            setStatus(myRole === "paciente" ? "config" : "waiting");
+            break;
+          case "waiting_start":
+            setStatus("waiting");
+            break;
+          case "running":
+          case "paused_disconnect":
+            if (session.timer_started_at) {
+              startTimerAtRef.current(new Date(session.timer_started_at).getTime());
+            } else {
+              setStatus("running");
+            }
+            break;
+          default:
+            return; // finished / abandoned — don't restore
+        }
+
+        setRecoveryRoute(target);
+        trackEvent(userId, "session_recovered_after_refresh", session.status, {
+          session_id: session.id,
+        });
+        toast.info("Sessão recuperada", {
+          description: `Voltando para a sessão com ${resolvedName}`,
+        });
+      })
+      .catch(() => setIsRestoringSession(false));
+  }, [userId, manager]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ── Disconnect countdown timer ─────────────────────────────────────────────
+
+  useEffect(() => {
+    if (!partnerDisconnected) {
+      if (disconnectTimerRef.current) {
+        window.clearInterval(disconnectTimerRef.current);
+        disconnectTimerRef.current = null;
+      }
+      setDisconnectCountdown(0);
+      return;
+    }
+
+    setDisconnectCountdown(DISCONNECT_GRACE_SECONDS);
+
+    if (disconnectTimerRef.current) return;
+    disconnectTimerRef.current = window.setInterval(() => {
+      setDisconnectCountdown((prev) => {
+        if (prev <= 1) {
+          if (disconnectTimerRef.current) {
+            window.clearInterval(disconnectTimerRef.current);
+            disconnectTimerRef.current = null;
+          }
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+
+    return () => {
+      if (disconnectTimerRef.current) {
+        window.clearInterval(disconnectTimerRef.current);
+        disconnectTimerRef.current = null;
+      }
+    };
+  }, [partnerDisconnected]);
+
   // ── Register manager callbacks (once on mount) ─────────────────────────────
 
   useEffect(() => {
@@ -347,17 +541,54 @@ export function TrainingProvider({ children }: { children: React.ReactNode }) {
       } else {
         setStatus("waiting");
       }
+      // Persist roles in DB
+      const sid = activeSessionIdRef.current;
+      if (sid) {
+        const partnerRole: "medico" | "paciente" = myRole === "medico" ? "paciente" : "medico";
+        if (isHostRef.current) {
+          updateMultiplayerSession(sid, {
+            status: "configuring_station",
+            current_phase: "configuring_station",
+            host_role: myRole,
+            guest_role: partnerRole,
+          });
+        } else {
+          updateMultiplayerSession(sid, {
+            status: "configuring_station",
+            current_phase: "configuring_station",
+            guest_role: myRole,
+            host_role: partnerRole,
+          });
+        }
+      }
     });
 
     // Paciente enviou configuração — médico recebe e pode iniciar
     manager.onPartnerConfigured((cfg) => {
       setConfig({ checklistId: cfg.checklistId, tempoMin: cfg.tempoMin });
-      // status já é "waiting" para o médico — agora !!config → UI mostra botão "Iniciar"
+      // Persist checklist info for recovery
+      const sid = activeSessionIdRef.current;
+      if (sid) {
+        updateMultiplayerSession(sid, {
+          checklist_id: cfg.checklistId,
+          duration_minutes: cfg.tempoMin,
+        });
+      }
     });
 
     // Médico iniciou a estação — paciente recebe e inicia com mesmo timestamp
     manager.onPartnerStartedSession((startedAtTs) => {
       startTimerAtRef.current(startedAtTs);
+      // Sync timer start in DB
+      const sid = activeSessionIdRef.current;
+      if (sid) {
+        updateMultiplayerSession(sid, {
+          status: "running",
+          current_phase: "running",
+          timer_started_at: new Date(startedAtTs).toISOString(),
+          started_at: new Date(startedAtTs).toISOString(),
+        });
+      }
     });
 
     // Paciente liberou um impresso — médico recebe e exibe em tempo real
@@ -380,11 +611,91 @@ export function TrainingProvider({ children }: { children: React.ReactNode }) {
       }
       setStatus("ended");
       setEndedAt(Date.now());
+      // Sync finished state in DB (partner side)
+      const sid = activeSessionIdRef.current;
+      if (sid) {
+        finishMultiplayerSession(sid);
+      }
     });
 
     // Paciente marcou bloco PEP — médico sincroniza pepRespostas
     manager.onPepMark((pepId, resposta) => {
       setPepRespostas((prev) => ({ ...prev, [pepId]: resposta as PepResposta }));
+    });
+
+    // ── Disconnect / reconnect detection ──
+
+    manager.onPartnerDisconnected(() => {
+      // Only act when in an active session phase
+      const s = statusRef.current;
+      if (s === "idle" || s === "ended") return;
+      if (partnerDisconnectedRef.current) return; // already handling
+
+      setPartnerDisconnected(true);
+
+      // Freeze timer during partner disconnect
+      if (s === "running" && tickRef.current) {
+        window.clearInterval(tickRef.current);
+        tickRef.current = null;
+      }
+
+      // Persist disconnect state in DB
+      const sid = activeSessionIdRef.current;
+      if (sid) {
+        updateMultiplayerSession(sid, {
+          status: "paused_disconnect",
+          current_phase: "paused_disconnect",
+          timer_remaining_seconds: remainingSecRef.current,
+        });
+      }
+
+      toast.warning(
+        `${partnerNameRef.current ?? "Parceiro"} desconectou. Aguardando reconexão…`,
+      );
+      const uid = userIdRef.current;
+      if (uid) {
+        trackEvent(uid, "session_disconnected", s, { session_id: sid ?? undefined });
+      }
+    });
+
+    manager.onPartnerReconnected(() => {
+      if (!partnerDisconnectedRef.current) return;
+
+      setPartnerDisconnected(false);
+
+      // Resume timer if session was running
+      const s = statusRef.current;
+      if (s === "running" && remainingSecRef.current > 0) {
+        if (tickRef.current) window.clearInterval(tickRef.current);
+        tickRef.current = window.setInterval(() => {
+          setRemainingSec((prev) => {
+            if (prev <= 1) {
+              if (tickRef.current) window.clearInterval(tickRef.current);
+              tickRef.current = null;
+              setStatus("ended");
+              setEndedAt(Date.now());
+              clearSimulatedMedicoMarks();
+              return 0;
+            }
+            return prev - 1;
+          });
+        }, 1000);
+      }
+
+      // Restore running status in DB
+      const sid = activeSessionIdRef.current;
+      if (sid && s === "running") {
+        updateMultiplayerSession(sid, {
+          status: "running",
+          current_phase: "running",
+        });
+      }
+
+      toast.success(`${partnerNameRef.current ?? "Parceiro"} reconectou!`);
+      const uid = userIdRef.current;
+      if (uid) {
+        trackEvent(uid, "session_reconnected", s ?? undefined, { session_id: sid ?? undefined });
+      }
     });
   }, [manager]);
 
@@ -408,7 +719,25 @@ export function TrainingProvider({ children }: { children: React.ReactNode }) {
     }
 
     manager.clearMatchResult();
-  }, [realtimeState.matchResult, manager]);
+
+    // ── Persist session in DB (real partners only) ──
+    if (userId && isRealPartnerId(result.partnerId)) {
+      const ids = [userId, result.partnerId].sort();
+      const amHost = userId === ids[0];
+      setIsHost(amHost);
+
+      createOrGetMultiplayerSession(userId, result.partnerId)
+        .then((session) => {
+          if (session) {
+            setActiveSessionId(session.id);
+            trackEvent(userId, "session_started", "match", { session_id: session.id });
+          }
+        })
+        .catch(() => {
+          // Non-critical: session will be created on next phase transition
+        });
+    }
+  }, [realtimeState.matchResult, manager, userId]);
 
   // ── Presence status sync ───────────────────────────────────────────────────
 
@@ -469,6 +798,19 @@ export function TrainingProvider({ children }: { children: React.ReactNode }) {
     if (!config) return null;
     return checklistCacheRef.current.find((c) => c.id === config.checklistId) ?? null;
   };
+
+  // ── Recovery route helper ──────────────────────────────────────────────────
+
+  const clearRecoveryRoute = useCallback(() => setRecoveryRoute(null), []);
+
+  // ── Computed connection state ──────────────────────────────────────────────
+
+  const connectionState = useMemo<ConnectionState>(() => {
+    if (isRestoringSession) return "restoring_session";
+    if (!realtimeState.isConnected && status !== "idle") return "self_reconnecting";
+    if (partnerDisconnected) return "partner_disconnected";
+    return "connected";
+  }, [isRestoringSession, realtimeState.isConnected, partnerDisconnected, status]);
 
   // ── Actions ────────────────────────────────────────────────────────────────
 
@@ -563,7 +905,17 @@ export function TrainingProvider({ children }: { children: React.ReactNode }) {
     if (isRealPartnerId(partnerIdRef.current) && roleRef.current === "paciente") {
       // Sessão real: paciente transmite configuração ao médico e entra em espera
       manager.broadcastConfig(cfg);
-      setStatus("waiting"); // Paciente espera médico iniciar
+      setStatus("waiting");
+      // Persist waiting_start phase in DB
+      const sid = activeSessionIdRef.current;
+      if (sid) {
+        updateMultiplayerSession(sid, {
+          status: "waiting_start",
+          current_phase: "waiting_start",
+          checklist_id: cfg.checklistId,
+          duration_minutes: cfg.tempoMin,
+        });
+      }
     }
     // Sessão mock: config salva localmente, médico inicia quando quiser
   };
@@ -576,6 +928,16 @@ export function TrainingProvider({ children }: { children: React.ReactNode }) {
     if (isRealPartnerId(partnerIdRef.current) && roleRef.current === "medico") {
       // Sessão real, médico: broadcast SESSION_START com timestamp sincronizado
       manager.startSession(ts);
+      // Persist running phase in DB with authoritative timer_started_at
+      const sid = activeSessionIdRef.current;
+      if (sid) {
+        updateMultiplayerSession(sid, {
+          status: "running",
+          current_phase: "running",
+          timer_started_at: new Date(ts).toISOString(),
+          started_at: new Date(ts).toISOString(),
+        });
+      }
     } else {
       // Mock session ou edge cases: apenas atualiza presença
       manager.startSession();
@@ -614,6 +976,18 @@ export function TrainingProvider({ children }: { children: React.ReactNode }) {
     // Broadcast ao parceiro real para encerrar simultaneamente
     if (isRealPartnerId(partnerIdRef.current)) {
       manager.endSession();
+    }
+    // Persist finish in DB
+    const sid = activeSessionIdRef.current;
+    if (sid) {
+      finishMultiplayerSession(sid);
+    }
+    // Clear disconnect state if it was active
+    if (partnerDisconnectedRef.current) {
+      setPartnerDisconnected(false);
+    }
+    if (userIdRef.current && sid) {
+      trackEvent(userIdRef.current, "session_completed", "estação", { session_id: sid });
     }
   };
 
@@ -676,6 +1050,9 @@ export function TrainingProvider({ children }: { children: React.ReactNode }) {
     setEndedAt(null);
     setImpressosLiberados([]);
     setPepRespostas({});
+    setActiveSessionId(null);
+    setIsHost(false);
+    setPartnerDisconnected(false);
 
     const ts = Date.now();
     setRemainingSec(tempoMin * 60);
@@ -714,6 +1091,17 @@ export function TrainingProvider({ children }: { children: React.ReactNode }) {
   };
 
   const exitTraining = () => {
+    // Abandon DB session if it was active and not yet ended
+    const sid = activeSessionIdRef.current;
+    const s = statusRef.current;
+    if (sid && s !== "ended" && s !== "idle") {
+      abandonMultiplayerSession(sid);
+      const uid = userIdRef.current;
+      if (uid) {
+        trackEvent(uid, "session_abandoned", s, { session_id: sid });
+      }
+    }
+
     if (tickRef.current) {
       window.clearInterval(tickRef.current);
       tickRef.current = null;
@@ -721,6 +1109,14 @@ export function TrainingProvider({ children }: { children: React.ReactNode }) {
     clearSimulatedPacienteTimer();
     clearSimulatedMedicoMarks();
     clearMockInviteTimer();
+    if (disconnectTimerRef.current) {
+      window.clearInterval(disconnectTimerRef.current);
+      disconnectTimerRef.current = null;
+    }
+    if (guestSessionPollRef.current) {
+      window.clearTimeout(guestSessionPollRef.current);
+      guestSessionPollRef.current = null;
+    }
 
     manager.endSession();
     setMockOutgoingInviteName(null);
@@ -735,6 +1131,10 @@ export function TrainingProvider({ children }: { children: React.ReactNode }) {
     setImpressosLiberados([]);
     setPepRespostas({});
     setStatus("idle");
+    setActiveSessionId(null);
+    setIsHost(false);
+    setPartnerDisconnected(false);
+    setDisconnectCountdown(0);
   };
 
   useEffect(() => {
@@ -743,6 +1143,8 @@ export function TrainingProvider({ children }: { children: React.ReactNode }) {
       clearSimulatedPacienteTimer();
       clearSimulatedMedicoMarks();
       clearMockInviteTimer();
+      if (disconnectTimerRef.current) window.clearInterval(disconnectTimerRef.current);
+      if (guestSessionPollRef.current) window.clearTimeout(guestSessionPollRef.current);
     };
   }, []);
 
@@ -770,6 +1172,13 @@ export function TrainingProvider({ children }: { children: React.ReactNode }) {
       history,
       isLoadingHistory,
       reloadHistory,
+      activeSessionId,
+      isHost,
+      partnerDisconnected,
+      disconnectCountdown,
+      connectionState,
+      recoveryRoute,
+      clearRecoveryRoute,
       toggleFavorito,
       sendInvite,
       cancelOutgoingInvite,
@@ -809,6 +1218,13 @@ export function TrainingProvider({ children }: { children: React.ReactNode }) {
       isLoadingHistory,
       reloadHistory,
       startTimerAt,
+      activeSessionId,
+      isHost,
+      partnerDisconnected,
+      disconnectCountdown,
+      connectionState,
+      recoveryRoute,
+      clearRecoveryRoute,
     ],
   );
 

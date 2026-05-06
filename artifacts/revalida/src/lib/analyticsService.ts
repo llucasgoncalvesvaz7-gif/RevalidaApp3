@@ -5,6 +5,11 @@ export type AppEventType =
   | "session_completed"
   | "session_abandoned"
   | "session_flow_error"
+  | "session_restored"
+  | "session_disconnected"
+  | "session_reconnected"
+  | "session_recovered_after_refresh"
+  | "session_abandoned_by_timeout"
   | "login"
   | "register"
   | "feedback_submitted";

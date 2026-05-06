@@ -123,6 +123,8 @@ export class RealtimeStateManager {
   private _onImpressoLiberadoCb: ((impressoId: string) => void) | null = null;
   private _onSessionEndCb: (() => void) | null = null;
   private _onPepMarkCb: ((pepId: string, resposta: string) => void) | null = null;
+  private _onPartnerDisconnectedCb: (() => void) | null = null;
+  private _onPartnerReconnectedCb: (() => void) | null = null;
 
   private _state: RealtimeState = {
     isConnected: false,
@@ -237,6 +239,11 @@ export class RealtimeStateManager {
         const map = new Map(this._state.onlineUsers.map((u) => [u.user_id, u]));
         incoming.forEach((u) => map.set(u.user_id, u));
         this._notify({ onlineUsers: Array.from(map.values()) });
+        // Detect partner reconnection via presence
+        const partnerId = this._state.session.partnerId;
+        if (partnerId && incoming.some((p) => p.user_id === partnerId)) {
+          this._onPartnerReconnectedCb?.();
+        }
       })
       .on("presence", { event: "leave" }, ({ leftPresences }) => {
         const left = new Set(
@@ -245,6 +252,11 @@ export class RealtimeStateManager {
         this._notify({
           onlineUsers: this._state.onlineUsers.filter((u) => !left.has(u.user_id)),
         });
+        // Detect partner disconnection via presence
+        const partnerId = this._state.session.partnerId;
+        if (partnerId && left.has(partnerId)) {
+          this._onPartnerDisconnectedCb?.();
+        }
       })
       .subscribe(async (subStatus) => {
         if (subStatus === "SUBSCRIBED") {
@@ -688,6 +700,12 @@ export class RealtimeStateManager {
 
   /** Paciente marcou um bloco PEP — médico sincroniza pepRespostas. */
   onPepMark(cb: (pepId: string, resposta: string) => void) { this._onPepMarkCb = cb; }
+
+  /** Parceiro saiu do canal de presença durante uma sessão ativa. */
+  onPartnerDisconnected(cb: () => void) { this._onPartnerDisconnectedCb = cb; }
+
+  /** Parceiro voltou ao canal de presença após desconexão. */
+  onPartnerReconnected(cb: () => void) { this._onPartnerReconnectedCb = cb; }
 
   // ── Timer helpers ───────────────────────────────────────────────────────────
 

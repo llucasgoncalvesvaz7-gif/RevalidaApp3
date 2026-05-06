@@ -3,11 +3,22 @@ import { motion, AnimatePresence } from "framer-motion";
 import { Stethoscope, UserRound, Activity, Play, ChevronLeft } from "lucide-react";
 import { useLocation } from "wouter";
 import { useTraining } from "@/contexts/TrainingContext";
+import { ConnectionBanner } from "@/components/training/ConnectionBanner";
 import { ROTATING_WAITING_MESSAGES } from "@/lib/trainingData";
 import { Button } from "@/components/ui/button";
 
 export default function MedicoEspera() {
-  const { partnerName, role, status, config, startStation, exitTraining } = useTraining();
+  const {
+    partnerName,
+    role,
+    status,
+    config,
+    startStation,
+    exitTraining,
+    connectionState,
+    disconnectCountdown,
+    encerrarEstacao,
+  } = useTraining();
   const [, setLocation] = useLocation();
   const [msgIndex, setMsgIndex] = useState(0);
 
@@ -56,6 +67,18 @@ export default function MedicoEspera() {
         >
           <ChevronLeft className="w-4 h-4" /> Sair da espera
         </button>
+        <div className="mt-3">
+          <ConnectionBanner
+            state={connectionState}
+            partnerName={partnerName}
+            disconnectCountdown={disconnectCountdown}
+            onAbandon={() => {
+              encerrarEstacao();
+              exitTraining();
+              setLocation("/treino");
+            }}
+          />
+        </div>
       </div>
 
       <div className="relative flex-1 flex items-center justify-center px-4 py-10">

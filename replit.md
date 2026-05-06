@@ -1,45 +1,67 @@
-# [Project name]
+# Revalida — 2ª Fase
 
-_Replace the heading above with the project's name, and this line with one sentence describing what this app does for users._
+Plataforma de treino multiplayer para a prova prática do Revalida (OSCE), onde médicos formandos praticam estações clínicas em tempo real com um parceiro.
 
 ## Run & Operate
 
-- `pnpm --filter @workspace/api-server run dev` — run the API server (port 5000)
-- `pnpm run typecheck` — full typecheck across all packages
-- `pnpm run build` — typecheck + build all packages
-- `pnpm --filter @workspace/api-spec run codegen` — regenerate API hooks and Zod schemas from the OpenAPI spec
-- `pnpm --filter @workspace/db run push` — push DB schema changes (dev only)
-- Required env: `DATABASE_URL` — Postgres connection string
+- `pnpm --filter @workspace/revalida run dev` — app web (porta via `$PORT`)
+- `pnpm run typecheck` — typecheck completo
+- Required env: `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, `SESSION_SECRET`
+- Supabase SQL migrations em `artifacts/revalida/supabase/` (rodar no SQL Editor do dashboard)
 
 ## Stack
 
 - pnpm workspaces, Node.js 24, TypeScript 5.9
-- API: Express 5
-- DB: PostgreSQL + Drizzle ORM
-- Validation: Zod (`zod/v4`), `drizzle-zod`
-- API codegen: Orval (from OpenAPI spec)
-- Build: esbuild (CJS bundle)
+- React 18 + Vite + Wouter (roteamento)
+- Supabase (Auth, Postgres, Realtime presence + broadcast)
+- shadcn/ui + Tailwind v4 + Framer Motion
+- Artifact: `artifacts/revalida` (kind: web)
 
 ## Where things live
 
-_Populate as you build — short repo map plus pointers to the source-of-truth file for DB schema, API contracts, theme files, etc._
+```
+artifacts/revalida/src/
+  contexts/         TrainingContext.tsx (estado central), RealtimeContext.tsx, AuthContext.tsx
+  lib/              realtimeStateManager.ts, multiplayerSessionService.ts, analyticsService.ts,
+                    sessionService.ts, profileService.ts, checklistService.ts
+  hooks/            useSessionHeartbeat.ts
+  pages/training/   UsuariosLista, SelecaoPapel, PacienteConfig, MedicoEspera, Estacao
+  components/training/ ConnectionBanner.tsx, InviteModal, MatchmakingOverlay, StationTimer
+artifacts/revalida/supabase/  SQL migrations (01–07)
+```
+
+DB schema source of truth: `artifacts/revalida/supabase/` (files 01–07)
 
 ## Architecture decisions
 
-_Populate as you build — non-obvious choices a reader couldn't infer from the code (3-5 bullets)._
+- **RealtimeStateManager** is a plain class (not React state) that wraps Supabase presence + broadcast channels; TrainingContext subscribes to it and mirrors state into React.
+- **Authoritative timer**: `timer_started_at` (UTC timestamp) is stored in DB and broadcast; both clients compute remaining time by subtracting elapsed. Timer freezes locally when partner disconnects and resumes from remaining seconds on reconnect.
+- **isHost** is determined deterministically: `userId < partnerId` lexicographically — no coordination needed; both sides compute the same answer.
+- **Session persistence** (`multiplayer_sessions` table): both users call `createOrGetMultiplayerSession()` concurrently — host inserts, guest hits unique conflict and fetches the existing row. RLS allows both participants to insert/update.
+- **Recovery flow**: on auth resolve, `TrainingContext` calls `getActiveSessionForUser()`, restores all state, and sets `recoveryRoute`; `SessionRecoveryHandler` (in `App.tsx`) navigates once then clears the route.
+- **Mock users** (IDs starting with `"u-"`) never touch the DB; all resilience code is gated on `isRealPartnerId()`.
 
 ## Product
 
-_Describe the high-level user-facing capabilities of this app once they exist._
+- Multiplayer OSCE training with role selection (médico / paciente), checklist stations, real-time PEP scoring, impresso liberation, and session history with XP/ranking
+- InstaCheck matchmaking, direct invite system, solo repeat mode
+- Resilience layer: persistent sessions, recovery after browser refresh, heartbeat (15s), partner disconnect detection with 2-min grace period, frozen timer, ConnectionBanner UX
 
 ## User preferences
 
-_Populate as you build — explicit user instructions worth remembering across sessions._
+- Português brasileiro em toda a UI
+- Não quebrar convites, InstaCheck, papéis, timer, rankings, saveSession, PEP, avaliações ao adicionar resiliência
 
 ## Gotchas
 
-_Populate as you build — sharp edges, "always run X before Y" rules._
+- Run SQL migrations in order (01–07) in Supabase SQL Editor before using multiplayer features
+- `07_multiplayer_sessions.sql` requires `public.set_updated_at()` function from `01_profiles.sql` to already exist
+- Never import between artifacts — shared logic lives in `lib/`
+- `heartbeatSession()` is fire-and-forget (void) — never await it
+- Mock sessions (non-real partner IDs) bypass all DB persistence
 
 ## Pointers
 
-- See the `pnpm-workspace` skill for workspace structure, TypeScript setup, and package details
+- See `.local/skills/pnpm-workspace` for workspace structure
+- See `.local/skills/react-vite` for Vite/React patterns
+- Supabase dashboard: manage RLS, view `multiplayer_sessions`, monitor Realtime
