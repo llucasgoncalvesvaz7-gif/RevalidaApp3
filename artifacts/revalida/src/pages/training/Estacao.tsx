@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import {
+  Bell,
+  BellOff,
   ChevronLeft,
   Lock,
   StopCircle,
@@ -23,6 +25,9 @@ import { useTraining, type PepResposta } from "@/contexts/TrainingContext";
 import { ConnectionBanner } from "@/components/training/ConnectionBanner";
 import { submitRating } from "@/lib/ratingService";
 import { StationTimer } from "@/components/training/StationTimer";
+import { ConnectionBadge } from "@/components/training/ConnectionBadge";
+import { useAlertPreference } from "@/hooks/useAlertPreference";
+import { useStationSounds } from "@/hooks/useStationSounds";
 import { PepBlockInteractive } from "@/components/training/PepBlockInteractive";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import {
@@ -61,6 +66,8 @@ export default function Estacao() {
     getActiveChecklist,
     connectionState,
     disconnectCountdown,
+    partnerDisconnected,
+    remainingSec,
     isSolo,
   } = useTraining();
   const { user } = useAuth();
@@ -72,6 +79,13 @@ export default function Estacao() {
   const [confirmEnd, setConfirmEnd] = useState(false);
   const [saved, setSaved] = useState(false);
   const startTrackedRef = useRef(false);
+
+  // Alert preference & sounds
+  const { alertsEnabled, toggleAlerts } = useAlertPreference();
+  const { play } = useStationSounds(alertsEnabled);
+  const soundStartedRef = useRef(false);
+  const sound60Ref = useRef(false);
+  const soundTimeupRef = useRef(false);
 
   const checklist = getActiveChecklist();
 
@@ -98,6 +112,44 @@ export default function Estacao() {
     }
   }, [status, userId, role, checklist]);
 
+  // ── Sound effects ───────────────────────────────────────────────────────────
+
+  // Station start — plays once when status becomes "running"
+  useEffect(() => {
+    if (status === "running" && !soundStartedRef.current) {
+      soundStartedRef.current = true;
+      play("start");
+    }
+    if (status !== "running" && status !== "ended") {
+      soundStartedRef.current = false;
+      sound60Ref.current = false;
+    }
+  }, [status, play]);
+
+  // Last 60s warning — plays once when timer crosses 60 s
+  useEffect(() => {
+    if (
+      status === "running" &&
+      remainingSec <= 60 &&
+      remainingSec > 0 &&
+      !sound60Ref.current
+    ) {
+      sound60Ref.current = true;
+      play("warning60");
+    }
+  }, [status, remainingSec, play]);
+
+  // Time-up — plays when the timer reaches 0 naturally (not manual encerrar)
+  useEffect(() => {
+    if (status === "ended" && remainingSec === 0 && !soundTimeupRef.current) {
+      soundTimeupRef.current = true;
+      play("timeup");
+    }
+    if (status !== "ended") {
+      soundTimeupRef.current = false;
+    }
+  }, [status, remainingSec, play]);
+
   const { notaTotal, notaMaxima } = useMemo(() => {
     if (!checklist) return { notaTotal: 0, notaMaxima: 0 };
     let total = 0;
@@ -123,6 +175,7 @@ export default function Estacao() {
   const pepLockedForMedico = isMedico && !ended && !isSolo;
 
   const handleEncerrar = () => {
+    play("end");
     encerrarEstacao();
     setConfirmEnd(false);
     toast.info("Estação encerrada");
@@ -170,16 +223,63 @@ export default function Estacao() {
           >
             <ChevronLeft className="w-5 h-5" />
           </button>
+
+          {/* Desktop title + persistent connection badge */}
           <div className="hidden sm:flex flex-col min-w-0 flex-1">
             <span className="text-[10px] uppercase tracking-wider font-semibold text-muted-foreground">
               {isSolo
                 ? `Modo solo · ${isMedico ? "médico" : "paciente"}`
                 : `${isMedico ? "Você é o médico" : "Você é o paciente"} · com ${partnerName}`}
             </span>
-            <span className="text-sm font-bold truncate">{checklist.title}</span>
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="text-sm font-bold truncate">{checklist.title}</span>
+              {!isSolo && (
+                <ConnectionBadge state={connectionState} className="shrink-0" />
+              )}
+            </div>
           </div>
+
           <div className="flex-1 sm:hidden" />
+
+          {/* Last-minute badge — desktop only */}
+          <AnimatePresence>
+            {status === "running" &&
+              remainingSec <= 60 &&
+              alertsEnabled &&
+              !partnerDisconnected && (
+                <motion.span
+                  initial={{ opacity: 0, scale: 0.9 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  exit={{ opacity: 0, scale: 0.9 }}
+                  className={`hidden sm:inline-flex items-center gap-1 px-2 py-1 rounded-full text-[11px] font-bold shrink-0 ${
+                    remainingSec <= 15
+                      ? "bg-red-500/15 text-red-700 dark:text-red-300"
+                      : "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                  }`}
+                >
+                  {remainingSec <= 15 ? "⚡ Encerrando" : "⏱ Último minuto"}
+                </motion.span>
+              )}
+          </AnimatePresence>
+
           <StationTimer />
+
+          {/* Alert preference toggle */}
+          <button
+            onClick={toggleAlerts}
+            className={`p-2 rounded-lg hover:bg-muted transition-colors ${
+              alertsEnabled ? "text-foreground" : "text-muted-foreground/40"
+            }`}
+            title={alertsEnabled ? "Silenciar alertas finais" : "Ativar alertas finais"}
+            aria-label={alertsEnabled ? "Silenciar alertas finais" : "Ativar alertas finais"}
+          >
+            {alertsEnabled ? (
+              <Bell className="w-4 h-4" />
+            ) : (
+              <BellOff className="w-4 h-4" />
+            )}
+          </button>
+
           {!ended && (
             <Button
               variant="outline"

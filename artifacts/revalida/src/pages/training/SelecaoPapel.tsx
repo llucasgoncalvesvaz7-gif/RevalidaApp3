@@ -1,11 +1,11 @@
 import { motion, AnimatePresence } from "framer-motion";
-import { Stethoscope, UserRound, Shuffle, Users, Loader2 } from "lucide-react";
+import { Stethoscope, UserRound, Shuffle, Users, Loader2, RefreshCw } from "lucide-react";
 import { useTraining } from "@/contexts/TrainingContext";
 import { useLocation } from "wouter";
 import { useEffect } from "react";
 
 export default function SelecaoPapel() {
-  const { partnerName, status, selectRole, sessionSync } = useTraining();
+  const { partnerName, status, selectRole, sessionSync, connectionState } = useTraining();
   const [, setLocation] = useLocation();
 
   useEffect(() => {
@@ -106,9 +106,23 @@ export default function SelecaoPapel() {
                   <span className="font-semibold text-foreground">{partnerName}</span> escolher
                   o papel…
                 </p>
-                <p className="text-xs text-muted-foreground/70 mt-1">
-                  A estação começa assim que ambos estiverem prontos.
-                </p>
+                <div className="flex items-center justify-center gap-1.5 text-xs mt-1">
+                  {connectionState === "restoring_session" || connectionState === "self_reconnecting" ? (
+                    <>
+                      <RefreshCw className="w-3 h-3 animate-spin text-amber-500" />
+                      <span className="text-amber-600 dark:text-amber-400">
+                        {connectionState === "restoring_session" ? "Restaurando sessão…" : "Reconectando…"}
+                      </span>
+                    </>
+                  ) : connectionState === "partner_disconnected" ? (
+                    <>
+                      <span className="w-1.5 h-1.5 rounded-full bg-rose-500 shrink-0" />
+                      <span className="text-rose-600 dark:text-rose-400">Aguardando parceiro reconectar…</span>
+                    </>
+                  ) : (
+                    <span className="text-muted-foreground/70">A estação começa assim que ambos estiverem prontos.</span>
+                  )}
+                </div>
               </div>
             </motion.div>
           ) : (

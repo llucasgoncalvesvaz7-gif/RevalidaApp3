@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { Stethoscope, UserRound, Activity, Play, ChevronLeft } from "lucide-react";
+import { Stethoscope, UserRound, Activity, Play, ChevronLeft, RefreshCw, WifiOff } from "lucide-react";
 import { useLocation } from "wouter";
 import { useTraining } from "@/contexts/TrainingContext";
 import { ConnectionBanner } from "@/components/training/ConnectionBanner";
@@ -138,9 +138,25 @@ export default function MedicoEspera() {
                     </motion.p>
                   </AnimatePresence>
                 </div>
-                <div className="flex items-center justify-center gap-2 px-3 py-2 rounded-full bg-muted/60 text-xs text-muted-foreground">
-                  <Activity className="w-3.5 h-3.5 animate-pulse text-blue-500" />
-                  Conectado · canal estável
+                <div className={`flex items-center justify-center gap-2 px-3 py-2 rounded-full text-xs ${
+                  connectionState !== "connected"
+                    ? "bg-amber-500/10 text-amber-700 dark:text-amber-300"
+                    : "bg-muted/60 text-muted-foreground"
+                }`}>
+                  {connectionState === "self_reconnecting" || connectionState === "restoring_session" ? (
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                  ) : connectionState === "partner_disconnected" ? (
+                    <WifiOff className="w-3.5 h-3.5" />
+                  ) : (
+                    <Activity className="w-3.5 h-3.5 animate-pulse text-blue-500" />
+                  )}
+                  {connectionState === "restoring_session"
+                    ? "Restaurando sessão…"
+                    : connectionState === "self_reconnecting"
+                    ? "Reconectando ao servidor…"
+                    : connectionState === "partner_disconnected"
+                    ? `Aguardando ${partnerName ?? "parceiro"} reconectar…`
+                    : "Conectado · canal estável"}
                 </div>
               </motion.div>
             )}
@@ -210,9 +226,21 @@ export default function MedicoEspera() {
                     </motion.p>
                   </AnimatePresence>
                 </div>
-                <div className="flex items-center justify-center gap-2 px-3 py-2 rounded-full bg-muted/60 text-xs text-muted-foreground">
-                  <Activity className="w-3.5 h-3.5 animate-pulse text-violet-500" />
-                  Configuração enviada · aguardando início
+                <div className={`flex items-center justify-center gap-2 px-3 py-2 rounded-full text-xs ${
+                  connectionState !== "connected"
+                    ? "bg-amber-500/10 text-amber-700 dark:text-amber-300"
+                    : "bg-muted/60 text-muted-foreground"
+                }`}>
+                  {connectionState === "self_reconnecting" || connectionState === "restoring_session" ? (
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Activity className="w-3.5 h-3.5 animate-pulse text-violet-500" />
+                  )}
+                  {connectionState === "restoring_session"
+                    ? "Restaurando sessão…"
+                    : connectionState === "self_reconnecting"
+                    ? "Reconectando ao servidor…"
+                    : "Configuração enviada · aguardando início"}
                 </div>
               </motion.div>
             )}
