@@ -645,9 +645,10 @@ export function TrainingProvider({ children }: { children: React.ReactNode }) {
         tickRef.current = null;
       }
 
-      // Persist disconnect state in DB
+      // Only persist disconnect to DB when the timer was running (not during
+      // role-select / config phases) — avoids corrupting session phase state.
       const sid = activeSessionIdRef.current;
-      if (sid) {
+      if (sid && s === "running") {
         updateMultiplayerSession(sid, {
           status: "paused_disconnect",
           current_phase: "paused_disconnect",

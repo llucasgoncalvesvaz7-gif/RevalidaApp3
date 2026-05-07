@@ -126,6 +126,11 @@ export class RealtimeStateManager {
   private _onPartnerDisconnectedCb: (() => void) | null = null;
   private _onPartnerReconnectedCb: (() => void) | null = null;
 
+  // Debounce partner disconnect to ignore transient presence leave/join events
+  // (e.g. Supabase fires leave+join when a user calls track() to update their status)
+  private _partnerDisconnectTimer: number | null = null;
+  private _partnerKnownDisconnected = false;
+
   private _state: RealtimeState = {
     isConnected: false,
     onlineUsers: [],
@@ -195,6 +200,8 @@ export class RealtimeStateManager {
   private _teardown() {
     this._clearTimer("invite");
     this._clearTimer("matchmaking");
+    this._cancelPartnerDisconnectDebounce();
+    this._partnerKnownDisconnected = false;
     if (this._presenceChannel) {
       try { this._presenceChannel.unsubscribe(); } catch {}
       this._presenceChannel = null;
@@ -202,6 +209,13 @@ export class RealtimeStateManager {
     if (this._eventsChannel) {
       try { this._eventsChannel.unsubscribe(); } catch {}
       this._eventsChannel = null;
+    }
+  }
+
+  private _cancelPartnerDisconnectDebounce() {
+    if (this._partnerDisconnectTimer !== null) {
+      window.clearTimeout(this._partnerDisconnectTimer);
+      this._partnerDisconnectTimer = null;
     }
   }
 
@@ -239,10 +253,19 @@ export class RealtimeStateManager {
         const map = new Map(this._state.onlineUsers.map((u) => [u.user_id, u]));
         incoming.forEach((u) => map.set(u.user_id, u));
         this._notify({ onlineUsers: Array.from(map.values()) });
-        // Detect partner reconnection via presence
+
+        // Partner reconnect / debounce logic
         const partnerId = this._state.session.partnerId;
         if (partnerId && incoming.some((p) => p.user_id === partnerId)) {
-          this._onPartnerReconnectedCb?.();
+          if (this._partnerDisconnectTimer !== null) {
+            // Partner came back within the debounce window — transient leave/join
+            // (e.g. from a track() call). Cancel the timer; never notify disconnect.
+            this._cancelPartnerDisconnectDebounce();
+          } else if (this._partnerKnownDisconnected) {
+            // Partner was genuinely disconnected and is now back.
+            this._partnerKnownDisconnected = false;
+            this._onPartnerReconnectedCb?.();
+          }
         }
       })
       .on("presence", { event: "leave" }, ({ leftPresences }) => {
@@ -252,10 +275,19 @@ export class RealtimeStateManager {
         this._notify({
           onlineUsers: this._state.onlineUsers.filter((u) => !left.has(u.user_id)),
         });
-        // Detect partner disconnection via presence
+
+        // Partner disconnect debounce — wait 6 s before treating as a real disconnect.
+        // Supabase fires leave+join in quick succession when track() is called or
+        // when the channel resubscribes; the debounce filters those out.
         const partnerId = this._state.session.partnerId;
         if (partnerId && left.has(partnerId)) {
-          this._onPartnerDisconnectedCb?.();
+          if (this._partnerDisconnectTimer === null && !this._partnerKnownDisconnected) {
+            this._partnerDisconnectTimer = window.setTimeout(() => {
+              this._partnerDisconnectTimer = null;
+              this._partnerKnownDisconnected = true;
+              this._onPartnerDisconnectedCb?.();
+            }, 6000);
+          }
         }
       })
       .subscribe(async (subStatus) => {
@@ -469,6 +501,9 @@ export class RealtimeStateManager {
    * Chamado logo após matchResult ser processado no TrainingContext.
    */
   openSession(partnerId: string) {
+    // Reset disconnect tracking whenever a new session opens
+    this._cancelPartnerDisconnectDebounce();
+    this._partnerKnownDisconnected = false;
     this._notify({
       session: { ...EMPTY_SESSION, partnerId },
     });
@@ -665,6 +700,8 @@ export class RealtimeStateManager {
   resetMultiplayerState() {
     this._clearTimer("invite");
     this._clearTimer("matchmaking");
+    this._cancelPartnerDisconnectDebounce();
+    this._partnerKnownDisconnected = false;
     this._matchmakingLocked = false;
     this._notify({
       pendingInvite: null,

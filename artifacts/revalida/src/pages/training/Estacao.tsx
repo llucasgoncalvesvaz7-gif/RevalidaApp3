@@ -76,10 +76,10 @@ export default function Estacao() {
   const checklist = getActiveChecklist();
 
   useEffect(() => {
-    if (status === "idle" || !checklist || !role) {
+    if (status === "idle") {
       setLocation("/treino");
     }
-  }, [status, checklist, role, setLocation]);
+  }, [status, setLocation]);
 
   useEffect(() => {
     if (status === "ended" && role === "medico") {

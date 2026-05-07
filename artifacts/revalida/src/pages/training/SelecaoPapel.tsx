@@ -9,10 +9,10 @@ export default function SelecaoPapel() {
   const [, setLocation] = useLocation();
 
   useEffect(() => {
-    if (status === "idle" || !partnerName) {
+    if (status === "idle") {
       setLocation("/treino");
     }
-  }, [status, partnerName, setLocation]);
+  }, [status, setLocation]);
 
   useEffect(() => {
     if (status === "config") setLocation("/treino/config");
